@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Next.js
+.next/
+out/
+next-env.d.ts
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Testing & coverage
+coverage/
+.vitest/
+
+# Misc
+.DS_Store
+*.pem
+*.log
+npm-debug.log*
+*.tsbuildinfo

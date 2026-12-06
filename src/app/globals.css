@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: #09090b;
+  --color-surface: #18181b;
+  --color-border-subtle: #27272a;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  background-color: #09090b;
+  color: #f4f4f5;
+  font-feature-settings: "rlig" 1, "calt" 1;
+}
