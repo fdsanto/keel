@@ -1,5 +1,6 @@
 import { WebhookPayloadError } from "@/lib/adapters/errors";
 import type { AdapterRegistry } from "@/lib/adapters/registry";
+import type { SlackNotifier } from "@/lib/adapters/slack";
 import {
   CONNECTOR_TYPES,
   type ConnectorType,
@@ -26,6 +27,7 @@ export interface IngestWebhookDeps {
   registry: AdapterRegistry;
   guardrailStore: GuardrailStore;
   healthCheckScheduler: HealthCheckScheduler;
+  slackNotifier?: SlackNotifier;
   encryptionKey?: string;
   nowMs?: number;
   healthCheckDelayMs?: number;

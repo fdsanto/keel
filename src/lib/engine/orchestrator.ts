@@ -1,4 +1,5 @@
 import type { AdapterRegistry } from "@/lib/adapters/registry";
+import type { SlackNotifier } from "@/lib/adapters/slack";
 import {
   CONNECTOR_TYPES,
   type ChangeEvent,
@@ -28,6 +29,7 @@ export interface OrchestratorDeps {
   registry: AdapterRegistry;
   guardrailStore: GuardrailStore;
   healthCheckScheduler: HealthCheckScheduler;
+  slackNotifier?: SlackNotifier;
   encryptionKey?: string;
   nowMs?: number;
   healthCheckDelayMs?: number;
@@ -77,8 +79,27 @@ export async function handleSevereSymptom(
 
   const topRanked = rankedSuspects[0];
   if (!topRanked) {
+    if (deps.slackNotifier) {
+      const { threadTs } = await deps.slackNotifier.postIncidentCard({
+        environment,
+        symptom,
+        incident,
+        topSuspect: null,
+        topScore: null,
+        topReasons: [],
+        policyDecision: null,
+        rollback: null,
+      });
+      if (threadTs) {
+        await deps.repository.updateIncident(environment.id, incident.id, {
+          slackThreadTs: threadTs,
+        });
+      }
+    }
     return {
-      incident,
+      incident:
+        (await deps.repository.findIncidentById(environment.id, incident.id)) ??
+        incident,
       topSuspect: null,
       policyDecision: null,
       rollback: null,
@@ -116,31 +137,44 @@ export async function handleSevereSymptom(
     deps.guardrailStore
   );
 
-  if (!policyDecision.shouldAutoHeal) {
-    return {
-      incident,
-      topSuspect,
-      policyDecision,
-      rollback: null,
-    };
+  let rollback: ExecuteRollbackResult | null = null;
+  if (policyDecision.shouldAutoHeal) {
+    rollback = await executeRollback(
+      {
+        environment,
+        incidentId: incident.id,
+        change: topSuspect,
+        modeUsed: "auto_heal",
+        triggeredBy: "auto_heal",
+        nowMs,
+        healthCheckDelayMs: deps.healthCheckDelayMs,
+      },
+      deps
+    );
   }
 
-  const rollback = await executeRollback(
-    {
-      environment,
-      incidentId: incident.id,
-      change: topSuspect,
-      modeUsed: "auto_heal",
-      triggeredBy: "auto_heal",
-      nowMs,
-      healthCheckDelayMs: deps.healthCheckDelayMs,
-    },
-    deps
-  );
-
-  const updatedIncident =
+  let updatedIncident =
     (await deps.repository.findIncidentById(environment.id, incident.id)) ??
     incident;
+
+  if (deps.slackNotifier && policyDecision.shouldNotify) {
+    const { threadTs } = await deps.slackNotifier.postIncidentCard({
+      environment,
+      symptom,
+      incident: updatedIncident,
+      topSuspect,
+      topScore: topRanked.score,
+      topReasons: topRanked.reasons,
+      policyDecision,
+      rollback,
+    });
+    if (threadTs) {
+      updatedIncident =
+        (await deps.repository.updateIncident(environment.id, incident.id, {
+          slackThreadTs: threadTs,
+        })) ?? updatedIncident;
+    }
+  }
 
   return {
     incident: updatedIncident,

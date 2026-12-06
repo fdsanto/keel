@@ -10,6 +10,11 @@ import {
 import { decryptJson } from "@/lib/crypto";
 import type { GuardrailStore } from "@/lib/engine/guardrail-store";
 import { isValidRollbackPayload } from "@/lib/engine/policy";
+import {
+  maybeOpenAsyncRevertPr,
+  type AsyncRepoHygieneResult,
+  type PostRecoveryActionSpec,
+} from "@/lib/engine/two-speed";
 import type {
   KeelRepository,
   RollbackExecutionRecord,
@@ -43,6 +48,7 @@ export interface ExecuteRollbackResult {
   message: string;
   execution: RollbackExecutionRecord | null;
   healthCheckJobId: string | null;
+  revertPr?: AsyncRepoHygieneResult | null;
 }
 
 function isConnectorType(value: string): value is ConnectorType {
@@ -219,6 +225,12 @@ export async function executeRollback(
       );
     }
 
+    const postRecoveryAction =
+      change.rollbackPayload.postRecoveryAction &&
+      typeof change.rollbackPayload.postRecoveryAction === "object"
+        ? (change.rollbackPayload.postRecoveryAction as PostRecoveryActionSpec)
+        : undefined;
+
     const { jobId } = await deps.healthCheckScheduler.schedule(
       {
         environmentId: environment.id,
@@ -226,9 +238,19 @@ export async function executeRollback(
         rollbackExecutionId: pendingExecution.id,
         service: change.service,
         rollbackCompletedAt: new Date(nowMs).toISOString(),
+        postRecoveryAction,
       },
       params.healthCheckDelayMs ?? DEFAULT_HEALTH_CHECK_DELAY_MS
     );
+
+    const revertPr = await maybeOpenAsyncRevertPr({
+      environment,
+      incidentId,
+      change,
+      repository: deps.repository,
+      registry: deps.registry,
+      encryptionKey: deps.encryptionKey,
+    });
 
     return {
       executed: true,
@@ -236,6 +258,7 @@ export async function executeRollback(
       message: outcome.message,
       execution: completedExecution ?? pendingExecution,
       healthCheckJobId: jobId,
+      revertPr,
     };
   }
 

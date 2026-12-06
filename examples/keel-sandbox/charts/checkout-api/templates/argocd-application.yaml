@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: checkout-api-staging
+  namespace: argocd
+  labels:
+    keel.dev/service: checkout
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/fdsanto/keel.git
+    targetRevision: main
+    path: examples/keel-sandbox/charts/checkout-api
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: keel-sandbox
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

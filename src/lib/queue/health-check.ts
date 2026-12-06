@@ -1,5 +1,12 @@
 import { Queue } from "bullmq";
+import type { AdapterRegistry } from "@/lib/adapters/registry";
+import type { SlackNotifier } from "@/lib/adapters/slack";
 import type { GuardrailStore } from "@/lib/engine/guardrail-store";
+import {
+  maybeExecutePostRecoveryAction,
+  type AsyncRepoHygieneResult,
+  type PostRecoveryActionSpec,
+} from "@/lib/engine/two-speed";
 import type { KeelRepository } from "@/lib/ingest/repository";
 import { createRedisConnection } from "./redis";
 
@@ -12,6 +19,7 @@ export interface PostRollbackHealthCheckJob {
   rollbackExecutionId: string;
   service: string;
   rollbackCompletedAt: string; // ISO-8601
+  postRecoveryAction?: PostRecoveryActionSpec;
 }
 
 export interface HealthCheckScheduler {
@@ -31,6 +39,7 @@ export interface HealthCheckOutcome {
   healthy: boolean;
   cooldownTriggered: boolean;
   reason: string;
+  postRecoveryResult?: AsyncRepoHygieneResult | null;
 }
 
 export class BullMqHealthCheckScheduler implements HealthCheckScheduler {
@@ -99,6 +108,9 @@ export class InMemoryHealthCheckScheduler implements HealthCheckScheduler {
 export interface RunHealthCheckDeps {
   repository: KeelRepository;
   guardrailStore: GuardrailStore;
+  registry?: AdapterRegistry;
+  slackNotifier?: SlackNotifier;
+  encryptionKey?: string;
   probe?: HealthProbe;
   nowMs?: number;
 }
@@ -161,15 +173,44 @@ export async function runPostRollbackHealthCheck(
         verifiedAt: nowIso,
       }
     );
-    await deps.repository.updateIncident(job.environmentId, job.incidentId, {
-      status: "resolved",
-      resolvedAt: nowIso,
-    });
-    return {
+    const updatedIncident = await deps.repository.updateIncident(
+      job.environmentId,
+      job.incidentId,
+      {
+        status: "resolved",
+        resolvedAt: nowIso,
+      }
+    );
+
+    let postRecoveryResult: AsyncRepoHygieneResult | null = null;
+    if (job.postRecoveryAction && deps.registry) {
+      postRecoveryResult = await maybeExecutePostRecoveryAction({
+        environment,
+        action: job.postRecoveryAction,
+        repository: deps.repository,
+        registry: deps.registry,
+        encryptionKey: deps.encryptionKey,
+      });
+      if (postRecoveryResult.attempted) {
+        reason = `${reason}. Post-recovery: ${postRecoveryResult.message}`;
+      }
+    }
+
+    const outcome: HealthCheckOutcome = {
       healthy: true,
       cooldownTriggered: false,
       reason,
+      postRecoveryResult,
     };
+    if (deps.slackNotifier && updatedIncident) {
+      await deps.slackNotifier.postHealthCheckUpdate({
+        environment,
+        incident: updatedIncident,
+        service: job.service,
+        outcome,
+      });
+    }
+    return outcome;
   }
 
   await deps.repository.updateRollbackExecution(
@@ -192,9 +233,25 @@ export async function runPostRollbackHealthCheck(
     cooldownTriggered = true;
   }
 
-  return {
+  const outcome: HealthCheckOutcome = {
     healthy: false,
     cooldownTriggered,
     reason,
   };
+  if (deps.slackNotifier) {
+    const incident = await deps.repository.findIncidentById(
+      job.environmentId,
+      job.incidentId
+    );
+    if (incident) {
+      await deps.slackNotifier.postHealthCheckUpdate({
+        environment,
+        incident,
+        service: job.service,
+        outcome,
+      });
+    }
+  }
+
+  return outcome;
 }

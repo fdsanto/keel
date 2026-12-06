@@ -1,5 +1,8 @@
 import { Worker } from "bullmq";
 import { closeDb } from "@/db";
+import { registerBuiltInAdapters } from "@/lib/adapters/bootstrap";
+import { adapterRegistry } from "@/lib/adapters/registry";
+import { SlackApiNotifier } from "@/lib/adapters/slack";
 import { RedisGuardrailStore } from "@/lib/engine/redis-guardrail-store";
 import { DrizzleKeelRepository } from "@/lib/ingest/drizzle-repository";
 import {
@@ -10,8 +13,10 @@ import {
 import { closeRedisClient, createRedisConnection, getRedisClient } from "./redis";
 
 export function startHealthCheckWorker() {
+  registerBuiltInAdapters(adapterRegistry);
   const repository = new DrizzleKeelRepository();
   const guardrailStore = new RedisGuardrailStore(getRedisClient());
+  const slackNotifier = new SlackApiNotifier({ repository });
 
   const worker = new Worker<PostRollbackHealthCheckJob>(
     HEALTH_CHECK_QUEUE_NAME,
@@ -19,6 +24,8 @@ export function startHealthCheckWorker() {
       const outcome = await runPostRollbackHealthCheck(job.data, {
         repository,
         guardrailStore,
+        registry: adapterRegistry,
+        slackNotifier,
       });
       console.log(
         `[keel-worker] Health check ${job.id} (${job.data.service}): healthy=${outcome.healthy} cooldown=${outcome.cooldownTriggered} — ${outcome.reason}`

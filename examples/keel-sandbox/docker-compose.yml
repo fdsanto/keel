@@ -1,0 +1,81 @@
+services:
+  checkout-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: keel-sandbox-checkout
+    ports:
+      - "4000:4000"
+    environment:
+      PORT: "4000"
+      KEEL_BASE_URL: "${KEEL_BASE_URL:-http://host.docker.internal:3000}"
+      KEEL_ENV_SLUG: "${KEEL_ENV_SLUG:-staging}"
+      KEEL_CUSTOM_WEBHOOK_SECRET: "${KEEL_CUSTOM_WEBHOOK_SECRET:-whsec_sandbox_custom}"
+      KEEL_SENTRY_WEBHOOK_SECRET: "${KEEL_SENTRY_WEBHOOK_SECRET:-whsec_sandbox_sentry}"
+      SANDBOX_ROLLBACK_BASE_URL: "${SANDBOX_ROLLBACK_BASE_URL:-http://localhost:4000}"
+      REDIS_URL: "${SANDBOX_REDIS_URL:-}"
+      SQS_ENDPOINT: "${SANDBOX_SQS_ENDPOINT:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # --profile queues: ElasticMQ (SQS + DLQ), Redpanda (Kafka), and consumer worker
+  elasticmq:
+    image: softwaremill/elasticmq-native:latest
+    container_name: keel-sandbox-elasticmq
+    profiles: ["queues"]
+    ports:
+      - "9324:9324"
+    volumes:
+      - ./elasticmq.conf:/opt/elasticmq.conf:ro
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
+    container_name: keel-sandbox-redpanda
+    profiles: ["queues"]
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 512M
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:29092,OUTSIDE://localhost:19092
+    ports:
+      - "19092:19092"
+
+  queue-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: keel-sandbox-queue-worker
+    profiles: ["queues"]
+    command: ["node", "queue-worker.mjs"]
+    depends_on:
+      - elasticmq
+      - checkout-api
+    environment:
+      CHECKOUT_API_URL: "http://checkout-api:4000"
+      SQS_ENDPOINT: "http://elasticmq:9324"
+      KEEL_BASE_URL: "${KEEL_BASE_URL:-http://host.docker.internal:3000}"
+      KEEL_ENV_SLUG: "${KEEL_ENV_SLUG:-staging}"
+      KEEL_SNS_WEBHOOK_SECRET: "${KEEL_SNS_WEBHOOK_SECRET:-whsec_sandbox_sns}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # --profile cache: Redis with toggleable bad-TTL / hot-key bug
+  sandbox-redis:
+    image: redis:7-alpine
+    container_name: keel-sandbox-redis
+    profiles: ["cache"]
+    command: ["redis-server", "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6380:6379"

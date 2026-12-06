@@ -1,0 +1,14 @@
+replicaCount: 1
+
+image:
+  repository: keel-sandbox/checkout-api
+  tag: "v1.0.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 4000
+
+env:
+  keelBaseUrl: "http://host.k3d.internal:3000"
+  keelEnvSlug: "staging"
