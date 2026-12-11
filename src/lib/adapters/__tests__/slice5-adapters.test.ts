@@ -18,6 +18,7 @@ import {
   K8sAgentChangeAdapter,
   K8sAgentRollbackExecutor,
 } from "@/lib/adapters/k8s-agent";
+import { LaunchDarklyRollbackExecutor } from "@/lib/adapters/launchdarkly";
 import { AdapterRegistry } from "@/lib/adapters/registry";
 import type { Environment } from "@/lib/adapters/types";
 import {
@@ -612,5 +613,132 @@ describe("Slice 5 Adapters (Datadog, AWS SNS, GitHub, ArgoCD, K8s Agent, AWS Eve
     expect(hcOutcome.postRecoveryResult?.success).toBe(true);
     expect(awsFetch).toHaveBeenCalledTimes(1);
     expect(hcOutcome.reason).toContain("StartMessageMoveTask");
+  });
+
+  it("supports custom local endpointUrl on aws_eventbridge + postRecoveryAction passthrough + SSRF protection", async () => {
+    const adapter = new AwsEventBridgeChangeAdapter();
+    const ecsRaw = JSON.stringify({
+      id: "eb-ecs-local-1",
+      source: "aws.ecs",
+      region: "us-east-1",
+      detail: {
+        eventSource: "ecs.amazonaws.com",
+        eventName: "UpdateService",
+        service: "invoice-worker",
+        requestParameters: {
+          cluster: "staging-cluster",
+          service: "invoice-worker",
+          taskDefinition: "invoice-worker:2-broken",
+        },
+        previousState: {
+          taskDefinition: "invoice-worker:1",
+        },
+        postRecoveryAction: {
+          connectorType: "aws_eventbridge",
+          actionName: "redrive_dlq",
+          payload: {
+            sourceArn: "arn:aws:sqs:us-east-1:000000000000:invoice-jobs-dlq",
+            destinationArn: "arn:aws:sqs:us-east-1:000000000000:invoice-jobs",
+          },
+        },
+      },
+    });
+    const parsed = await adapter.parseWebhook(ecsRaw, new Headers());
+    expect(parsed.rollbackAction).toBe("revert_ecs_task");
+    expect(parsed.rollbackPayload?.postRecoveryAction).toMatchObject({
+      connectorType: "aws_eventbridge",
+      actionName: "redrive_dlq",
+    });
+
+    const localFetch = vi.fn<typeof fetch>().mockImplementation(async () => {
+      return new Response(JSON.stringify({ TaskHandle: "local-move-1" }), {
+        status: 200,
+      });
+    });
+    const executor = new AwsEventBridgeRollbackExecutor({
+      fetchImpl: localFetch,
+    });
+
+    // Local endpoint works for ECS, Lambda, and SQS
+    const localCreds = {
+      region: "us-east-1",
+      accessKeyId: "test",
+      secretAccessKey: "test",
+      endpointUrl: "http://localhost:4566",
+    };
+    const ecsRes = await executor.execute(
+      "revert_ecs_task",
+      parsed.rollbackPayload!,
+      localCreds
+    );
+    expect(ecsRes.success).toBe(true);
+    expect(String(localFetch.mock.calls[0]?.[0])).toBe("http://localhost:4566/");
+
+    const lambdaRes = await executor.execute(
+      "revert_lambda_alias",
+      { functionName: "pdf-gen", aliasName: "live", previousVersion: "1" },
+      localCreds
+    );
+    expect(lambdaRes.success).toBe(true);
+    expect(String(localFetch.mock.calls[1]?.[0])).toBe(
+      "http://localhost:4566/2015-03-31/functions/pdf-gen/aliases/live"
+    );
+
+    const sqsRes = await executor.execute(
+      "redrive_dlq",
+      { sourceArn: "arn:aws:sqs:us-east-1:000000000000:invoice-jobs-dlq" },
+      localCreds
+    );
+    expect(sqsRes.success).toBe(true);
+    expect(String(localFetch.mock.calls[2]?.[0])).toBe("http://localhost:4566/");
+
+    // Cloud metadata endpoint is hard-blocked
+    const blocked = await executor.execute("revert_ecs_task", parsed.rollbackPayload!, {
+      ...localCreds,
+      endpointUrl: "http://169.254.169.254",
+    });
+    expect(blocked.success).toBe(false);
+    expect(blocked.message).toContain("metadata");
+  });
+
+  it("supports custom local apiBaseUrl on LaunchDarklyRollbackExecutor and blocks unsafe URLs", async () => {
+    const ldFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ key: "checkout-express-v2", on: false }), {
+        status: 200,
+      })
+    );
+    const executor = new LaunchDarklyRollbackExecutor({ fetchImpl: ldFetch });
+
+    const res = await executor.execute(
+      "toggle_flag_off",
+      {
+        projectKey: "default",
+        environmentKey: "staging",
+        flagKey: "checkout-express-v2",
+      },
+      {
+        apiKey: "api-local-demo",
+        apiBaseUrl: "http://localhost:4101",
+      }
+    );
+    expect(res.success).toBe(true);
+    expect(String(ldFetch.mock.calls[0]?.[0])).toBe(
+      "http://localhost:4101/api/v2/flags/default/checkout-express-v2"
+    );
+
+    const blocked = await executor.execute(
+      "toggle_flag_off",
+      {
+        projectKey: "default",
+        environmentKey: "staging",
+        flagKey: "checkout-express-v2",
+      },
+      {
+        apiKey: "api-local-demo",
+        apiBaseUrl: "http://169.254.169.254",
+      }
+    );
+    expect(blocked.success).toBe(false);
+    expect(blocked.message).toContain("metadata");
   });
 });

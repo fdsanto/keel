@@ -20,7 +20,7 @@ import type {
   RollbackExecutionRecord,
 } from "@/lib/ingest/repository";
 import {
-  DEFAULT_HEALTH_CHECK_DELAY_MS,
+  getDefaultHealthCheckDelayMs,
   type HealthCheckScheduler,
 } from "@/lib/queue/health-check";
 
@@ -240,7 +240,7 @@ export async function executeRollback(
         rollbackCompletedAt: new Date(nowMs).toISOString(),
         postRecoveryAction,
       },
-      params.healthCheckDelayMs ?? DEFAULT_HEALTH_CHECK_DELAY_MS
+      params.healthCheckDelayMs ?? getDefaultHealthCheckDelayMs()
     );
 
     const revertPr = await maybeOpenAsyncRevertPr({

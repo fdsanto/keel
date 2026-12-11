@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { z } from "zod";
 import { verifyHmacSha256 } from "@/lib/crypto";
 import { getConnectorCatalogEntry } from "./catalog";
+import { validateSafeRollbackUrl } from "./custom-webhook";
 import { WebhookPayloadError } from "./errors";
 import type {
   ActionDefinition,
@@ -26,6 +27,13 @@ const eventBridgePayloadSchema = z
         requestParameters: z.record(z.string(), z.unknown()).optional(),
         responseElements: z.record(z.string(), z.unknown()).optional(),
         previousState: z.record(z.string(), z.unknown()).optional(),
+        postRecoveryAction: z
+          .object({
+            connectorType: z.string().min(1),
+            actionName: z.string().min(1),
+            payload: z.record(z.string(), z.unknown()),
+          })
+          .optional(),
       })
       .passthrough(),
   })
@@ -149,6 +157,9 @@ export class AwsEventBridgeChangeAdapter implements ChangeAdapter {
               functionName,
               aliasName,
               previousVersion,
+              ...(detail.postRecoveryAction
+                ? { postRecoveryAction: detail.postRecoveryAction }
+                : {}),
             }
           : null,
       };
@@ -190,6 +201,9 @@ export class AwsEventBridgeChangeAdapter implements ChangeAdapter {
               cluster,
               service: serviceName,
               previousTaskDefinition,
+              ...(detail.postRecoveryAction
+                ? { postRecoveryAction: detail.postRecoveryAction }
+                : {}),
             }
           : null,
       };
@@ -349,6 +363,23 @@ export class AwsEventBridgeRollbackExecutor implements RollbackExecutor {
         : "";
     const defaultRegion =
       typeof credentials.region === "string" ? credentials.region.trim() : "";
+    const rawEndpointUrl =
+      typeof credentials.endpointUrl === "string"
+        ? credentials.endpointUrl.trim()
+        : "";
+
+    let customEndpointBase: string | null = null;
+    if (rawEndpointUrl) {
+      try {
+        const safe = validateSafeRollbackUrl(rawEndpointUrl);
+        customEndpointBase = safe.toString().replace(/\/+$/, "");
+      } catch (error) {
+        return {
+          success: false,
+          message: `Invalid AWS endpointUrl: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    }
 
     if (!accessKeyId || !secretAccessKey) {
       return {
@@ -372,7 +403,9 @@ export class AwsEventBridgeRollbackExecutor implements RollbackExecutor {
         return { success: false, message: "AWS region is required" };
       }
       const url = new URL(
-        `https://lambda.${region}.amazonaws.com/2015-03-31/functions/${encodeURIComponent(parsed.data.functionName)}/aliases/${encodeURIComponent(parsed.data.aliasName)}`
+        customEndpointBase
+          ? `${customEndpointBase}/2015-03-31/functions/${encodeURIComponent(parsed.data.functionName)}/aliases/${encodeURIComponent(parsed.data.aliasName)}`
+          : `https://lambda.${region}.amazonaws.com/2015-03-31/functions/${encodeURIComponent(parsed.data.functionName)}/aliases/${encodeURIComponent(parsed.data.aliasName)}`
       );
       const body = JSON.stringify({
         FunctionVersion: parsed.data.previousVersion,
@@ -427,7 +460,9 @@ export class AwsEventBridgeRollbackExecutor implements RollbackExecutor {
       if (!region) {
         return { success: false, message: "AWS region is required" };
       }
-      const url = new URL(`https://ecs.${region}.amazonaws.com/`);
+      const url = new URL(
+        customEndpointBase ? `${customEndpointBase}/` : `https://ecs.${region}.amazonaws.com/`
+      );
       const body = JSON.stringify({
         cluster: parsed.data.cluster,
         service: parsed.data.service,
@@ -484,7 +519,9 @@ export class AwsEventBridgeRollbackExecutor implements RollbackExecutor {
       if (!region) {
         return { success: false, message: "AWS region is required" };
       }
-      const url = new URL(`https://sqs.${region}.amazonaws.com/`);
+      const url = new URL(
+        customEndpointBase ? `${customEndpointBase}/` : `https://sqs.${region}.amazonaws.com/`
+      );
       const body = JSON.stringify({
         SourceArn: parsed.data.sourceArn,
         ...(parsed.data.destinationArn

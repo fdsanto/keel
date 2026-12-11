@@ -1,0 +1,180 @@
+x-demo-image: &demo-image
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: keel-demo-suite:latest
+
+services:
+  # Local Kafka-compatible broker (Redpanda)
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
+    container_name: keel-demo-redpanda
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 512M
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:29092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:29092,OUTSIDE://localhost:19092
+    ports:
+      - "19092:19092"
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  # Local SQS + DLQ broker (ElasticMQ)
+  elasticmq:
+    image: softwaremill/elasticmq-native:latest
+    container_name: keel-demo-elasticmq
+    ports:
+      - "9324:9324"
+    volumes:
+      - ./elasticmq.conf:/opt/elasticmq.conf:ro
+
+  # Dedicated App Redis (separate from Keel's own keel-redis:6379)
+  demo-redis:
+    image: redis:7-alpine
+    container_name: keel-demo-redis
+    command: ["redis-server", "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Local AWS Wire-Protocol Control Plane Emulator (ECS, Lambda, SQS StartMessageMoveTask, RDS)
+  aws-sim:
+    <<: *demo-image
+    container_name: keel-demo-aws-sim
+    command: ["node", "aws-sim/server.mjs"]
+    depends_on:
+      - elasticmq
+    ports:
+      - "4566:4566"
+    environment:
+      PORT: "4566"
+      SQS_ENDPOINT: "http://elasticmq:9324"
+
+  # Demo 1: Feature Flag (real LD semantic patch) + Tenant Setting + Competing Deploy Tie-Breaker
+  checkout-app:
+    <<: *demo-image
+    container_name: keel-demo-checkout
+    command: ["node", "checkout-app/server.mjs"]
+    depends_on:
+      - aws-sim
+    ports:
+      - "4101:4101"
+    environment:
+      PORT: "4101"
+      KEEL_BASE_URL: "http://host.docker.internal:3000"
+      KEEL_ENV_SLUG: "staging"
+      SELF_PUBLIC_URL: "http://localhost:4101"
+      KEEL_SENTRY_SECRET: "${KEEL_SENTRY_SECRET:-whsec_demo_sentry}"
+      KEEL_LD_SECRET: "${KEEL_LD_SECRET:-whsec_demo_launchdarkly}"
+      KEEL_CUSTOM_SECRET: "${KEEL_CUSTOM_SECRET:-whsec_demo_custom}"
+      KEEL_AWS_EB_SECRET: "${KEEL_AWS_EB_SECRET:-whsec_demo_aws_eb}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Demo 2: Real ElasticMQ SQS + DLQ + Redpanda Kafka Worker + Post-Health-Check DLQ Redrive
+  invoice-worker:
+    <<: *demo-image
+    container_name: keel-demo-invoice-worker
+    command: ["node", "invoice-worker/server.mjs"]
+    depends_on:
+      - elasticmq
+      - redpanda
+      - aws-sim
+    ports:
+      - "4102:4102"
+    environment:
+      PORT: "4102"
+      KEEL_BASE_URL: "http://host.docker.internal:3000"
+      KEEL_ENV_SLUG: "staging"
+      SQS_ENDPOINT: "http://elasticmq:9324"
+      KAFKA_BROKER: "redpanda:29092"
+      AWS_SIM_URL: "http://aws-sim:4566"
+      KEEL_AWS_SNS_SECRET: "${KEEL_AWS_SNS_SECRET:-whsec_demo_aws_sns}"
+      KEEL_AWS_EB_SECRET: "${KEEL_AWS_EB_SECRET:-whsec_demo_aws_eb}"
+      KEEL_DATADOG_SECRET: "${KEEL_DATADOG_SECRET:-whsec_demo_datadog}"
+      KEEL_K8S_AGENT_SECRET: "${KEEL_K8S_AGENT_SECRET:-whsec_demo_k8s_agent}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Demo 3: Real Redis Cache Storm + Active Session Protection (Hard-Blocks FLUSHDB)
+  catalog-cache-api:
+    <<: *demo-image
+    container_name: keel-demo-catalog-cache
+    command: ["node", "catalog-cache-api/server.mjs"]
+    depends_on:
+      - demo-redis
+    ports:
+      - "4103:4103"
+    environment:
+      PORT: "4103"
+      KEEL_BASE_URL: "http://host.docker.internal:3000"
+      KEEL_ENV_SLUG: "staging"
+      REDIS_URL: "redis://demo-redis:6379"
+      SELF_PUBLIC_URL: "http://localhost:4103"
+      KEEL_DATADOG_SECRET: "${KEEL_DATADOG_SECRET:-whsec_demo_datadog}"
+      KEEL_CUSTOM_SECRET: "${KEEL_CUSTOM_SECRET:-whsec_demo_custom}"
+      KEEL_K8S_AGENT_SECRET: "${KEEL_K8S_AGENT_SECRET:-whsec_demo_k8s_agent}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Demo 5: AWS ECS Task Def + Lambda Alias + Stateful RDS/IAM Hard-Block
+  orders-aws-sim:
+    <<: *demo-image
+    container_name: keel-demo-orders-aws
+    command: ["node", "orders-aws-sim/server.mjs"]
+    depends_on:
+      - aws-sim
+    ports:
+      - "4105:4105"
+    environment:
+      PORT: "4105"
+      KEEL_BASE_URL: "http://host.docker.internal:3000"
+      KEEL_ENV_SLUG: "staging"
+      AWS_SIM_URL: "http://aws-sim:4566"
+      KEEL_AWS_EB_SECRET: "${KEEL_AWS_EB_SECRET:-whsec_demo_aws_eb}"
+      KEEL_AWS_SNS_SECRET: "${KEEL_AWS_SNS_SECRET:-whsec_demo_aws_sns}"
+      KEEL_DATADOG_SECRET: "${KEEL_DATADOG_SECRET:-whsec_demo_datadog}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Unified Demo Hub landing page (http://localhost:4100)
+  demo-hub:
+    <<: *demo-image
+    container_name: keel-demo-hub
+    command: ["node", "hub/server.mjs"]
+    depends_on:
+      - checkout-app
+      - invoice-worker
+      - catalog-cache-api
+      - orders-aws-sim
+    ports:
+      - "4100:4100"
+    environment:
+      PORT: "4100"
+      CHECKOUT_URL: "http://checkout-app:4101"
+      INVOICE_URL: "http://invoice-worker:4102"
+      CATALOG_URL: "http://catalog-cache-api:4103"
+      PAYMENTS_URL: "http://host.docker.internal:4104"
+      ORDERS_URL: "http://orders-aws-sim:4105"
+      AWS_SIM_URL: "http://aws-sim:4566"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

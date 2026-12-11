@@ -128,6 +128,13 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
         secret: false,
         required: true,
       },
+      {
+        key: "apiBaseUrl",
+        label: "API Base URL (Optional, for local emulator)",
+        placeholder: "https://app.launchdarkly.com",
+        secret: false,
+        required: false,
+      },
     ],
   },
   {
@@ -314,6 +321,13 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
         placeholder: "••••••••",
         secret: true,
         required: true,
+      },
+      {
+        key: "endpointUrl",
+        label: "Endpoint URL (Optional, for LocalStack / local AWS)",
+        placeholder: "http://localhost:4566",
+        secret: false,
+        required: false,
       },
     ],
   },

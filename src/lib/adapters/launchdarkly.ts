@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { verifyHmacSha256 } from "@/lib/crypto";
 import { getConnectorCatalogEntry } from "./catalog";
+import { validateSafeRollbackUrl } from "./custom-webhook";
 import { WebhookPayloadError } from "./errors";
 import type {
   ActionDefinition,
@@ -280,7 +281,24 @@ export class LaunchDarklyRollbackExecutor implements RollbackExecutor {
       };
     }
 
-    const url = `${this.apiBaseUrl}/api/v2/flags/${encodeURIComponent(projectKey)}/${encodeURIComponent(flagKey)}`;
+    let effectiveBaseUrl = this.apiBaseUrl;
+    const rawCredentialBaseUrl =
+      typeof credentials.apiBaseUrl === "string"
+        ? credentials.apiBaseUrl.trim()
+        : "";
+    if (rawCredentialBaseUrl) {
+      try {
+        const safe = validateSafeRollbackUrl(rawCredentialBaseUrl);
+        effectiveBaseUrl = safe.toString().replace(/\/+$/, "");
+      } catch (error) {
+        return {
+          success: false,
+          message: `Invalid LaunchDarkly apiBaseUrl: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    }
+
+    const url = `${effectiveBaseUrl}/api/v2/flags/${encodeURIComponent(projectKey)}/${encodeURIComponent(flagKey)}`;
 
     try {
       const response = await this.fetchImpl(url, {
@@ -306,7 +324,7 @@ export class LaunchDarklyRollbackExecutor implements RollbackExecutor {
         };
       }
 
-      const externalUrl = `${this.apiBaseUrl}/${encodeURIComponent(projectKey)}/${encodeURIComponent(environmentKey)}/features/${encodeURIComponent(flagKey)}`;
+      const externalUrl = `${effectiveBaseUrl}/${encodeURIComponent(projectKey)}/${encodeURIComponent(environmentKey)}/features/${encodeURIComponent(flagKey)}`;
       return {
         success: true,
         message: `Toggled LaunchDarkly flag "${flagKey}" OFF in "${projectKey}/${environmentKey}"`,

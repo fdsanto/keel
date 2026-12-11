@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: payments-k8s-demo
+  namespace: keel-sandbox
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: payments-k8s-rollout
+  namespace: keel-sandbox
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["payments-k8s"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: payments-k8s-rollout-binding
+  namespace: keel-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: payments-k8s-demo
+    namespace: keel-sandbox
+roleRef:
+  kind: Role
+  name: payments-k8s-rollout
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-k8s
+  namespace: keel-sandbox
+  labels:
+    app: payments-k8s
+    keel.dev/service: payments-k8s
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payments-k8s
+  template:
+    metadata:
+      labels:
+        app: payments-k8s
+    spec:
+      serviceAccountName: payments-k8s-demo
+      containers:
+        - name: payments-k8s
+          image: keel-demo/payments-k8s:v1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 4104
+          env:
+            - name: PORT
+              value: "4104"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DEPLOYMENT_NAME
+              value: "payments-k8s"
+            - name: KEEL_BASE_URL
+              value: "http://host.k3d.internal:3000"
+            - name: KEEL_ENV_SLUG
+              value: "staging"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 4104
+            initialDelaySeconds: 1
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments-k8s
+  namespace: keel-sandbox
+spec:
+  selector:
+    app: payments-k8s
+  ports:
+    - port: 4104
+      targetPort: 4104

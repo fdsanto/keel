@@ -13,6 +13,21 @@ import { createRedisConnection } from "./redis";
 export const HEALTH_CHECK_QUEUE_NAME = "keel-post-rollback-health-check";
 export const DEFAULT_HEALTH_CHECK_DELAY_MS = 5 * 60_000;
 
+/**
+ * Resolves the post-rollback health-check delay.
+ * Defaults to 5 minutes (300,000 ms); supports `KEEL_HEALTH_CHECK_DELAY_MS`
+ * (minimum 1,000 ms) for faster local demo verification.
+ */
+export function getDefaultHealthCheckDelayMs(): number {
+  const raw = process.env.KEEL_HEALTH_CHECK_DELAY_MS;
+  if (!raw) return DEFAULT_HEALTH_CHECK_DELAY_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1_000) {
+    return DEFAULT_HEALTH_CHECK_DELAY_MS;
+  }
+  return Math.floor(parsed);
+}
+
 export interface PostRollbackHealthCheckJob {
   environmentId: string;
   incidentId: string;
